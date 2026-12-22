@@ -82,6 +82,14 @@ fn extract(path: &Path, start: u64, member: Option<&str>, limit: u64) -> Result<
     Ok(bytes)
 }
 
+pub fn valid_id(name: &str) -> bool {
+    name.ends_with(".desktop")
+        && !name.starts_with('.')
+        && name.len() <= 255
+        && !name.contains('/')
+        && !name.chars().any(char::is_control)
+}
+
 pub fn read(path: &Path, file: &mut File) -> Result<Bundle> {
     let start = offset(file)?;
     let listing = String::from_utf8(extract(path, start, None, 1024 * 1024)?)?;
@@ -91,7 +99,7 @@ pub fn read(path: &Path, file: &mut File) -> Result<Bundle> {
         .collect();
     let desktop = members
         .iter()
-        .find(|name| name.ends_with(".desktop"))
+        .find(|name| valid_id(name))
         .map(|name| name.to_string());
     let fields = if let Some(name) = &desktop {
         parse_entry(&String::from_utf8_lossy(&extract(
@@ -145,4 +153,21 @@ pub fn read(path: &Path, file: &mut File) -> Result<Bundle> {
         fields,
         icon,
     })
+}
+
+#[test]
+fn only_plain_desktop_filenames_are_accepted() {
+    assert!(valid_id("io.github.wmdanor.KeePassWM.desktop"));
+    for name in [
+        "",
+        ".hidden.desktop",
+        "../foo.desktop",
+        "/tmp/foo.desktop",
+        "dir/app.desktop",
+        "app.Desktop",
+        "app.desktop\nmore.desktop",
+        "app.desktop.bak",
+    ] {
+        assert!(!valid_id(name), "{name:?}");
+    }
 }

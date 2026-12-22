@@ -1,6 +1,6 @@
 [package]
 name = "appimage-menu"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.89"
 description = "Manage AppImage launchers and KDE menu preferences on Linux"
