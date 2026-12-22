@@ -1,41 +1,58 @@
 # appimage-menu
 
-A Linux CLI for adding type 2 AppImages to the KDE application menu. It reads the bundled desktop entry and icon with `unsquashfs`, marks valid images executable for their owner, and removes generated launchers and icons when the corresponding files disappear. The optional systemd watcher runs the CLI on changes and at login.
+A Linux CLI for integrating type 2 AppImages into desktop application menus. It writes freedesktop.org desktop entries and extracts icons with `unsquashfs`. It marks valid images executable for their owner and removes managed launchers and icons when the files disappear.
+
+Tested with KDE Plasma and KMenuEdit. Other Linux application menus that read XDG desktop entries may also work. Automatic updates require a systemd user session. Manual synchronization works independently of systemd.
 
 ## Install
 
-Use Rust 1.89 or newer, Cargo, GNU coreutils and squashfs-tools. On Fedora the archive tools are available via `sudo dnf install squashfs-tools`.
+Install GNU coreutils and squashfs-tools on the host. On Fedora use `sudo dnf install squashfs-tools`. On Ubuntu use `sudo apt install squashfs-tools`.
+
+### Linux binaries
+
+Download the archive for your CPU (`uname -m`) and `SHA256SUMS` from [GitHub Releases](https://github.com/wmdanor/appimage-menu/releases/latest). Choose `x86_64` for Intel/AMD or `aarch64` for ARM64. Run these commands from the download directory.
 
 ```sh
-cargo install --locked --path .
+archive="appimage-menu-$(uname -m)-unknown-linux-musl.tar.gz"
+grep -F "  $archive" SHA256SUMS | sha256sum --check - &&
+  tar -xzf "$archive" appimage-menu &&
+  install -Dm755 appimage-menu "$HOME/.local/bin/appimage-menu"
 ```
 
-Cargo normally installs to `~/.cargo/bin`. Use the full path below if another program shares the name.
+### Cargo
+
+Use a recent stable Rust toolchain. To install or update to a specific release, set the desired tag.
+
+```sh
+cargo install --locked --git https://github.com/wmdanor/appimage-menu.git --tag v0.1.0 appimage-menu
+```
+
+For a local checkout use `cargo install --locked --path .`. Cargo normally installs to `~/.cargo/bin`. Ensure your chosen installation directory is on PATH. Run `appimage-menu --version` to verify it. After changing the binary location, run `appimage-menu watch enable` again if you use automatic sync.
 
 ### First run
 
 For a new installation, run these commands.
 
 ```sh
-~/.cargo/bin/appimage-menu init
-~/.cargo/bin/appimage-menu list
-~/.cargo/bin/appimage-menu watch enable
-~/.cargo/bin/appimage-menu watch status
+appimage-menu init
+appimage-menu list
+appimage-menu watch enable
+appimage-menu watch status
 ```
 
 The default folder is `~/Programs/AppImages`. Only regular files directly in the selected folder with a case-insensitive `.AppImage` extension are scanned. Use `appimage-menu directory "$HOME/Other Folder"` to select an existing folder. This updates the menu and the active watcher. Move your files separately.
 
 ### Switching from the Python script
 
-The two programs manage the same desktop IDs. Stop the previous user units before the first sync. Keep the old script at `~/.local/bin/appimage-menu` for rollback.
+The two programs manage the same desktop IDs. Stop the previous user units before the first sync. Back up the Python script and units before installing. Ensure the command resolves to the Rust binary.
 
 ```sh
 systemctl --user disable --now appimage-menu.path appimage-menu.service
-~/.cargo/bin/appimage-menu init
-~/.cargo/bin/appimage-menu watch enable
+appimage-menu init
+appimage-menu watch enable
 ```
 
-On first use, the CLI imports `~/.local/state/appimage-menu/presentation.json` and reads the current generated launchers. It leaves the legacy JSON in place. To switch back, run `~/.cargo/bin/appimage-menu watch disable` followed by `systemctl --user enable --now appimage-menu.path appimage-menu.service`.
+On first use, the CLI imports `~/.local/state/appimage-menu/presentation.json` and reads the current generated launchers. It leaves the legacy JSON in place. To switch back, run `appimage-menu watch disable` then restore the Python script and units before running `systemctl --user enable --now appimage-menu.path appimage-menu.service`.
 
 ## Command reference
 
@@ -105,3 +122,8 @@ cargo fmt --check
 ```
 
 Tests build temporary SquashFS fixtures with `mksquashfs`, use isolated home directories and simulate systemctl commands. To remove the installed binary, first run `appimage-menu watch disable` if enabled, then `cargo uninstall appimage-menu`.
+
+
+## Releases
+
+Before opening a PR, increase `package.version` in `Cargo.toml` to the next patch, minor or major version. Run `cargo check` and commit both Cargo files. Each merge into main repeats the required checks and publishes a GitHub Release tagged `vMAJOR.MINOR.PATCH` with two native Linux archives and `SHA256SUMS`. The release job alone receives write access. Rerun the workflow on main to retry a failed publication.
