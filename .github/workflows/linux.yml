@@ -38,29 +38,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: manifest
+      - name: Test manual version policy
+        run: python3 -B .github/scripts/test_version.py
+      - name: Require a new SemVer step and matching lockfile
+        id: manifest
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          python3 - <<'PY'
-          import os, pathlib, re, subprocess, tomllib
-
-          def version(manifest):
-              value = tomllib.loads(manifest)["package"]["version"]
-              if not re.fullmatch(r"\d+\.\d+\.\d+", value):
-                  raise SystemExit("Use a stable MAJOR.MINOR.PATCH version in Cargo.toml")
-              return tuple(map(int, value.split(".")))
-
-          current = version(pathlib.Path("Cargo.toml").read_text())
-          tag = "v" + ".".join(map(str, current))
-          base = os.environ["BASE_SHA"]
-          if base and subprocess.check_output(["git", "tag", "--list", "v[0-9]*"], text=True).strip():
-              previous = version(subprocess.check_output(["git", "show", base + ":Cargo.toml"], text=True))
-              if current <= previous:
-                  raise SystemExit("Bump package.version in Cargo.toml and run cargo check to refresh Cargo.lock")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print("tag=" + tag, file=output)
-          PY
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -B .github/scripts/check_version.py
 
   test:
     name: Test and build (${{ matrix.arch }})
@@ -122,10 +106,16 @@ jobs:
         run: |
           archives=(appimage-menu-{x86_64,aarch64}-unknown-linux-musl.tar.gz)
           sha256sum "${archives[@]}" > SHA256SUMS
+          # A tag could have appeared while the native builds were running.
+          gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref' > refs
+          if grep -Fxq "refs/tags/$TAG" refs; then
+            echo "::error::Tag $TAG already exists. Choose a new version."
+            exit 1
+          fi
           if gh release view "$TAG" --json isDraft --jq .isDraft > draft; then
             if [[ "$(cat draft)" == false ]]; then
-              echo "Release $TAG already exists."
-              exit 0
+              echo "::error::Release $TAG already exists."
+              exit 1
             fi
             test "$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
           else

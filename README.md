@@ -24,7 +24,7 @@ grep -F "  $archive" SHA256SUMS | sha256sum --check - &&
 Use a recent stable Rust toolchain. To install or update to a specific release, set the desired tag.
 
 ```sh
-cargo install --locked --git https://github.com/wmdanor/appimage-menu.git --tag v0.1.0 appimage-menu
+cargo install --locked --git https://github.com/wmdanor/appimage-menu.git --tag v0.1.1 appimage-menu
 ```
 
 For a local checkout use `cargo install --locked --path .`. Cargo normally installs to `~/.cargo/bin`. Ensure your chosen installation directory is on PATH. Run `appimage-menu --version` to verify it. After changing the binary location, run `appimage-menu watch enable` again if you use automatic sync.
@@ -126,4 +126,14 @@ Tests build temporary SquashFS fixtures with `mksquashfs`, use isolated home dir
 
 ## Releases
 
-Before opening a PR, increase `package.version` in `Cargo.toml` to the next patch, minor or major version. Run `cargo check` and commit both Cargo files. Each merge into main repeats the required checks and publishes a GitHub Release tagged `vMAJOR.MINOR.PATCH` with two native Linux archives and `SHA256SUMS`. The release job alone receives write access. Rerun the workflow on main to retry a failed publication.
+Every PR into `main` must include a **manual** change to `package.version` in `Cargo.toml`. Choose one step based on the change, then run `cargo check` and commit both `Cargo.toml` and `Cargo.lock`. The required **Release version** check validates the change on PR creation and updates, including documentation-only PRs. CI never edits the version.
+
+| Change | Example from 1.2.3 |
+| --- | --- |
+| Patch — compatible fix | 1.2.4 |
+| Minor — compatible feature | 1.3.0 |
+| Major — breaking change | 2.0.0 |
+
+The project accepts stable versions only, with no skipped numbers, leading zeroes, prerelease labels or build metadata. If another PR merges first, update your branch and choose the next version from the new base.
+
+After a merge, `main` checks the version again before publishing both Linux archives and `SHA256SUMS`. An existing or higher stable version tag fails the check, including on manual reruns. The publish job also rejects a duplicate tag or published release immediately before uploading. Retry an unfinished draft only for the same commit before its tag exists.
