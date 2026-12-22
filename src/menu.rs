@@ -4,8 +4,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Write,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::Path,
+    process::Command,
 };
 
 const PREFIX: &str = "local-appimage-";
@@ -91,9 +93,13 @@ fn preferences(fields: &Fields, icons: &Path) -> Fields {
     result
 }
 
-fn managed(stem: &str) -> bool {
+fn hash_stem(stem: &str) -> bool {
     stem.strip_prefix(PREFIX)
         .is_some_and(|hash| hash.len() == 24 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn owned(fields: &Fields) -> bool {
+    fields.contains_key(ID) && fields.contains_key(VERSION)
 }
 
 fn existing(paths: &Paths) -> Result<Launchers> {
@@ -107,10 +113,7 @@ fn existing(paths: &Paths) -> Result<Launchers> {
         let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
             continue;
         };
-        if !managed(stem)
-            || path.extension().is_none_or(|ext| ext != "desktop")
-            || !item.file_type()?.is_file()
-        {
+        if path.extension().is_none_or(|ext| ext != "desktop") || !item.file_type()?.is_file() {
             continue;
         }
         let Ok(text) = fs::read_to_string(&path) else {
@@ -118,7 +121,7 @@ fn existing(paths: &Paths) -> Result<Launchers> {
             continue;
         };
         let fields = parse_entry(&text);
-        if fields.contains_key(ID) && fields.contains_key("Exec") {
+        if owned(&fields) {
             entries.insert(stem.to_owned(), fields);
         }
     }
@@ -202,20 +205,15 @@ fn cleanup_icons(paths: &Paths, stem: &str, keep: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn register(
+fn prepare(
     paths: &Paths,
     config: &Config,
     path: &Path,
     stem: &str,
     old: Option<&Fields>,
-) -> Result<()> {
+) -> Result<Fields> {
     let source = path.to_str().context("invalid file name")?;
     ensure!(clean(source), "invalid path");
-    let launcher = paths.applications.join(format!("{stem}.desktop"));
-    ensure!(
-        old.is_some() || !launcher.try_exists()?,
-        "unmanaged or unreadable launcher"
-    );
     let mut file = fs::File::open(path)?;
     let info = file.metadata()?;
     let empty = Fields::new();
@@ -225,14 +223,16 @@ fn register(
             .get("Icon")
             .map(Path::new)
             .is_some_and(|icon| icon.parent() == Some(&paths.icons) && !icon.is_file());
-        if fields.get(VERSION) == Some(&version(&info))
+        if fields.get(ID).is_some_and(|id| archive::valid_id(id))
+            && info.mode() & 0o100 != 0
+            && fields.get(VERSION) == Some(&version(&info))
             && fields.get(SETTINGS) == Some(&fingerprint(settings))
             && fields
                 .get(SOURCE)
                 .is_some_and(|previous| previous == source)
             && !missing_icon
         {
-            return Ok(());
+            return Ok(fields.clone());
         }
     }
     let bundle = archive::read(path, &mut file)?;
@@ -307,37 +307,188 @@ fn register(
         GENERATED.into(),
         fingerprint(&preferences(&fields, &paths.icons)),
     );
+    cleanup_icons(paths, stem, bundle.icon.map(|(extension, _)| extension))?;
+    Ok(fields)
+}
+
+const KEEPASS: &str = "io.github.wmdanor.KeePassWM.desktop";
+
+fn workaround(path: &Path, text: &str) -> bool {
+    path.file_name().is_some_and(|name| name == KEEPASS)
+        && text.lines().any(|line| line == "X-KeePassWM-AppImage=true")
+}
+
+fn available(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error.into()),
+        Ok(info) if info.is_file() => Ok(fs::read_to_string(path)
+            .is_ok_and(|text| owned(&parse_entry(&text)) || workaround(path, &text))),
+        Ok(_) => Ok(false),
+    }
+}
+
+fn write_launcher(path: &Path, fields: &Fields) -> Result<bool> {
     let mut text = String::from("[Desktop Entry]\n");
     for (key, value) in fields {
         text.push_str(&format!("{key}={value}\n"));
     }
-    write_changed(&launcher, text.as_bytes())?;
-    cleanup_icons(paths, stem, bundle.icon.map(|(extension, _)| extension))
+    if path.symlink_metadata().is_ok() {
+        ensure!(available(path)?, "unmanaged launcher {}", path.display());
+        if fs::read_to_string(path)? == text {
+            return Ok(false);
+        }
+        write_changed(path, text.as_bytes())?;
+    } else {
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        file.write_all(text.as_bytes())?;
+        file.persist_noclobber(path)?;
+    }
+    Ok(true)
+}
+
+fn migrate_defaults(path: &Path, renames: &BTreeMap<String, String>) -> Result<()> {
+    if renames.is_empty() || !path.try_exists()? {
+        return Ok(());
+    }
+    let original = fs::read_to_string(path)?;
+    let mut updated = String::new();
+    for line in original.split_inclusive('\n') {
+        if let Some((key, values)) = line.split_once('=')
+            && !key.trim_start().starts_with(['#', ';'])
+        {
+            updated.push_str(key);
+            updated.push('=');
+            for part in values.split_inclusive(';') {
+                let name = part.trim_end_matches(';').trim();
+                if let Some(replacement) = renames.get(name) {
+                    updated.push_str(&part.replacen(name, replacement, 1));
+                } else {
+                    updated.push_str(part);
+                }
+            }
+        } else {
+            updated.push_str(line);
+        }
+    }
+    if original != updated {
+        write_changed(&fs::canonicalize(path)?, updated.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn image_stem(path: &Path) -> String {
+    format!(
+        "{PREFIX}{}",
+        digest(path.file_name().unwrap().as_encoded_bytes())
+    )
 }
 
 pub fn sync(paths: &Paths, config: &Config, entries: Launchers) -> Result<()> {
-    let mut present = BTreeSet::new();
-    let mut failed = false;
+    let mut images = Vec::new();
     for item in fs::read_dir(&config.directory)? {
         let item = item?;
         let path = item.path();
-        if !item.file_type()?.is_file()
-            || !path
+        if item.file_type()?.is_file()
+            && path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("appimage"))
         {
-            continue;
-        }
-        let stem = format!("{PREFIX}{}", digest(item.file_name().as_encoded_bytes()));
-        present.insert(stem.clone());
-        if let Err(error) = register(paths, config, &path, &stem, entries.get(&stem)) {
-            eprintln!("{}: {error:#}", path.display());
-            failed = true;
+            images.push(path);
         }
     }
-    for stem in entries.keys().filter(|stem| !present.contains(*stem)) {
-        fs::remove_file(paths.applications.join(format!("{stem}.desktop")))?;
-        cleanup_icons(paths, stem, None)?;
+    // Keep the current ID owner when a second version appears.
+    let owners: BTreeSet<_> = entries
+        .iter()
+        .filter(|(stem, fields)| fields[ID] == format!("{stem}.desktop"))
+        .filter_map(|(_, fields)| fields.get(SOURCE).map(Path::new))
+        .collect();
+    images.sort_by_key(|path| (!owners.contains(path.as_path()), path.clone()));
+    fs::create_dir_all(&paths.applications)?;
+    let mut claimed = BTreeSet::new();
+    let mut active_icons = BTreeSet::new();
+    let mut canonical = BTreeSet::new();
+    let mut failed = false;
+    let mut changed = false;
+    for image in images {
+        let stem = image_stem(&image);
+        let fallback = format!("{stem}.desktop");
+        active_icons.insert(stem.clone());
+        let previous = entries.iter().find(|(_, fields)| {
+            fields
+                .get(SOURCE)
+                .is_some_and(|source| Path::new(source) == image)
+        });
+        let fields = match prepare(
+            paths,
+            config,
+            &image,
+            &stem,
+            previous
+                .filter(|(name, _)| !hash_stem(name))
+                .map(|(_, fields)| fields),
+        ) {
+            Ok(fields) => fields,
+            Err(error) => {
+                eprintln!("{}: {error:#}", image.display());
+                failed = true;
+                if let Some((old, _)) = previous {
+                    claimed.insert(format!("{old}.desktop"));
+                }
+                continue;
+            }
+        };
+        let id = &fields[ID];
+        let name = if archive::valid_id(id)
+            && !claimed.contains(id)
+            && available(&paths.applications.join(id))?
+        {
+            id.clone()
+        } else {
+            fallback.clone()
+        };
+        ensure!(claimed.insert(name.clone()), "conflicting launcher {name}");
+        changed |= write_launcher(&paths.applications.join(&name), &fields)?;
+        if name == *id {
+            canonical.insert(name);
+        }
+    }
+    // Look up the old ID even when the AppImage filename changed during migration.
+    let mut renames = BTreeMap::new();
+    for (stem, fields) in &entries {
+        let old = format!("{stem}.desktop");
+        if hash_stem(stem) && !claimed.contains(&old) && canonical.contains(&fields[ID]) {
+            renames.insert(old, fields[ID].clone());
+        }
+    }
+    migrate_defaults(&paths.mimeapps, &renames)?;
+    for (stem, fields) in &entries {
+        let name = format!("{stem}.desktop");
+        if !claimed.contains(&name) {
+            let path = paths.applications.join(name);
+            if path.symlink_metadata()?.is_file()
+                && owned(&parse_entry(&fs::read_to_string(&path)?))
+            {
+                fs::remove_file(path)?;
+                changed = true;
+            }
+        }
+        let icon_stem = fields
+            .get(SOURCE)
+            .map(Path::new)
+            .filter(|path| path.file_name().is_some())
+            .map(image_stem)
+            .unwrap_or_else(|| stem.clone());
+        if hash_stem(&icon_stem) && !active_icons.contains(&icon_stem) {
+            cleanup_icons(paths, &icon_stem, None)?;
+        }
+    }
+    if changed {
+        let status = Command::new("update-desktop-database")
+            .arg(&paths.applications)
+            .status()
+            .context("install desktop-file-utils to refresh the MIME cache")?;
+        ensure!(status.success(), "failed to refresh the MIME cache");
     }
     ensure!(!failed, "some files could not be synchronized");
     Ok(())

@@ -87,6 +87,10 @@ impl TestHome {
         fs::read_dir(self.home.path().join(".local/share/applications"))
             .unwrap()
             .map(|item| item.unwrap().path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "desktop")
+            })
             .collect()
     }
     fn customize(&self) {
@@ -224,16 +228,9 @@ fn corrupt_launcher_does_not_block_others() {
     let launcher = test.install("Example");
     fs::write(&launcher, [255, 254]).unwrap();
     fs::copy(&test.original, &test.newer).unwrap();
-    assert!(
-        !test
-            .command()
-            .arg("sync")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    assert_eq!(test.launchers().len(), 2);
+    test.run(&["sync"]);
+    // Both images get a fallback because the canonical file is unreadable.
+    assert_eq!(test.launchers().len(), 3);
     assert_eq!(fs::read(launcher).unwrap(), [255, 254]);
 }
 #[test]
@@ -373,4 +370,95 @@ fn every_command_has_usage_and_examples() {
         );
         assert!(help.contains("Example"), "{command}");
     }
+}
+
+#[test]
+fn migrate_hash_and_defaults_without_duplicates() {
+    use sha2::{Digest, Sha256};
+    let test = TestHome::new();
+    let launcher = test.install("Example.App");
+    assert_eq!(launcher.file_name().unwrap(), "Example.App.desktop");
+    let hash = format!(
+        "{:x}",
+        Sha256::digest(test.original.file_name().unwrap().as_encoded_bytes())
+    );
+    let old = format!("local-appimage-{}.desktop", &hash[..24]);
+    let legacy = launcher.with_file_name(&old);
+    fs::rename(&launcher, &legacy).unwrap();
+    let defaults = test.home.path().join(".config/mimeapps.list");
+    fs::write(&defaults,format!("[Added Associations]\ntext/plain={old};Other.desktop;\n[Default Applications]\ntext/plain={old}\n")).unwrap();
+    assert_eq!(test.sync(), launcher);
+    assert!(!legacy.exists());
+    assert_eq!(
+        fs::read_to_string(defaults).unwrap(),
+        "[Added Associations]\ntext/plain=Example.App.desktop;Other.desktop;\n[Default Applications]\ntext/plain=Example.App.desktop\n"
+    );
+    assert!(launcher.with_file_name("mimeinfo.cache").exists());
+}
+
+#[test]
+fn duplicate_owner_is_stable_and_survivor_promoted() {
+    let test = TestHome::new();
+    let launcher = test.install("Example");
+    fs::copy(&test.original, &test.newer).unwrap();
+    test.run(&["sync"]);
+    assert_eq!(test.launchers().len(), 2);
+    assert_eq!(
+        field(&launcher, "X-AppImage-Menu-Source"),
+        test.original.to_str().unwrap()
+    );
+    fs::remove_file(&test.original).unwrap();
+    assert_eq!(test.sync(), launcher);
+    assert_eq!(
+        field(&launcher, "X-AppImage-Menu-Source"),
+        test.newer.to_str().unwrap()
+    );
+}
+
+#[test]
+fn manual_files_and_dangling_symlinks_block_the_canonical_name() {
+    let test = TestHome::new();
+    let path = test.install("Example");
+    fs::write(&path, "[Desktop Entry]\nName=Manual\nExec=true\n").unwrap();
+    test.run(&["sync"]);
+    assert_eq!(field(&path, "Name"), "Manual");
+    assert_eq!(test.launchers().len(), 2);
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("missing", &path).unwrap();
+    test.run(&["sync"]);
+    assert!(path.is_symlink());
+    fs::remove_file(&test.original).unwrap();
+    test.run(&["sync"]);
+    assert_eq!(test.launchers(), vec![path]);
+}
+
+#[test]
+fn migrate_only_the_marked_keepass_workaround() {
+    let test = TestHome::new();
+    let path = test.install("io.github.wmdanor.KeePassWM");
+    fs::write(
+        &path,
+        "[Desktop Entry]\nName=Manual\nNoDisplay=true\nX-KeePassWM-AppImage=true\n",
+    )
+    .unwrap();
+    assert_eq!(test.sync(), path);
+    assert_eq!(field(&path, "Name"), "io.github.wmdanor.KeePassWM");
+    assert!(!fs::read_to_string(path).unwrap().contains("NoDisplay"));
+}
+
+#[test]
+fn hidden_id_falls_back_to_hash() {
+    let test = TestHome::new();
+    let path = test.install(".hidden");
+    assert!(
+        path.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("local-appimage-")
+    );
+    assert_eq!(
+        field(&path, "X-AppImage-Menu-Id"),
+        path.file_name().unwrap().to_str().unwrap()
+    );
 }

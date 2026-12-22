@@ -6,7 +6,7 @@ Tested with KDE Plasma and KMenuEdit. Other Linux application menus that read XD
 
 ## Install
 
-Install GNU coreutils and squashfs-tools on the host. On Fedora use `sudo dnf install squashfs-tools`. On Ubuntu use `sudo apt install squashfs-tools`.
+Install GNU coreutils, desktop-file-utils and squashfs-tools on the host. On Fedora use `sudo dnf install desktop-file-utils squashfs-tools`. On Ubuntu use `sudo apt install desktop-file-utils squashfs-tools`.
 
 ### Linux binaries
 

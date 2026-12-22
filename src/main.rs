@@ -201,6 +201,7 @@ impl Config {
 struct Paths {
     config: PathBuf,
     applications: PathBuf,
+    mimeapps: PathBuf,
     icons: PathBuf,
     state: PathBuf,
     units: PathBuf,
@@ -218,6 +219,7 @@ impl Paths {
         Self {
             config: config.join("appimage-menu/config.toml"),
             applications: data.join("applications"),
+            mimeapps: config.join("mimeapps.list"),
             icons: data.join("local-appimage-menu/icons"),
             state: xdg("XDG_STATE_HOME", ".local/state").join("appimage-menu"),
             units: config.join("systemd/user"),
