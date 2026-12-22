@@ -344,3 +344,33 @@ fn environment_setting_can_be_reset() {
         format!("\"{}\" %U", test.original.display())
     );
 }
+
+#[test]
+fn every_command_has_usage_and_examples() {
+    for command in [
+        "init",
+        "sync",
+        "list",
+        "config",
+        "directory",
+        "set",
+        "reset",
+        "watch",
+        "watch enable",
+        "watch disable",
+        "watch status",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_appimage-menu"))
+            .args(command.split_whitespace())
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{command}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            help.contains(&format!("Usage: appimage-menu {command}")),
+            "{command}"
+        );
+        assert!(help.contains("Example"), "{command}");
+    }
+}

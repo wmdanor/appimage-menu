@@ -15,7 +15,11 @@ use std::{
 type Fields = BTreeMap<String, String>;
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(
+    version,
+    about,
+    after_help = "Quick start:\n  appimage-menu init\n  appimage-menu list\n  appimage-menu watch enable\n\nUse appimage-menu help <command> or <command> --help for details.\nSettings: ~/.config/appimage-menu/config.toml (respects XDG_CONFIG_HOME)."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Action,
@@ -23,43 +27,121 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Create the configuration, import existing preferences and sync once
+    /// Initialize the AppImage folder and configuration, then synchronize once
+    ///
+    /// Creates the configured directory (default ~/Programs/AppImages). On first
+    /// use, imports presentation.json and existing managed launchers. Repeated
+    /// runs retain preferences. Use watch enable for automatic updates.
+    #[command(after_help = "Example:\n  appimage-menu init")]
     Init,
-    /// Refresh launchers and capture edits from KMenuEdit
+    /// Capture KMenuEdit changes and refresh the application menu once
+    ///
+    /// Scans regular type 2 .AppImage files in the configured directory, marks
+    /// them executable for the owner, and updates launchers and icons. Removes
+    /// stale managed launchers while keeping preferences. Run after editing TOML
+    /// or KMenuEdit. If a copy is incomplete, retry after it finishes.
+    #[command(after_help = "Example:\n  appimage-menu sync")]
     Sync,
-    /// Print installed application IDs, names and commands
+    /// List managed launchers with their IDs, names and launch commands
+    ///
+    /// Prints one tab-separated row per launcher. Use the first column as the ID
+    /// for set and reset. Run sync first to include pending folder changes.
+    #[command(after_help = "Example:\n  appimage-menu list")]
     List,
-    /// Show the effective TOML configuration and its location
+    /// Print effective TOML to stdout and the configuration path to stderr
+    ///
+    /// Edit the file and run sync to apply changes. Before initialization this
+    /// shows defaults and any legacy settings. Use init to create the file.
+    #[command(after_help = "Example:\n  appimage-menu config")]
     Config,
-    /// Select the watched folder and rebuild launchers
-    Directory { path: PathBuf },
-    /// Override a menu field for an application ID (see list)
+    /// Select an existing folder, synchronize it and update any active watcher
+    ///
+    /// Stores the absolute path. Files stay where they are. Launchers for files
+    /// absent from the selected folder are removed. Subdirectories are skipped.
+    #[command(after_help = "Example:\n  appimage-menu directory \"$HOME/Programs/AppImages\"")]
+    Directory {
+        /// Existing directory containing AppImages
+        path: PathBuf,
+    },
+    /// Save a per-application override in TOML and synchronize immediately
+    ///
+    /// Overrides follow the bundled desktop ID across versions. A value replaces
+    /// the whole field. Quote values with spaces. For args supply the argument
+    /// string only, including %U if you want URLs passed to the application.
+    #[command(
+        after_help = "Examples:\n  appimage-menu set example.desktop name 'My notes'\n  appimage-menu set example.desktop description 'Note editor'\n  appimage-menu set example.desktop comment 'Research notes'\n  appimage-menu set example.desktop icon accessories-text-editor\n  appimage-menu set example.desktop categories 'Office;Utility;'\n  appimage-menu set example.desktop args '--profile \"Work notes\" %U'\n  appimage-menu set example.desktop args ''\n  appimage-menu set example.desktop env 'LANG=en_GB.UTF-8'"
+    )]
     Set {
+        /// Desktop ID from the first column of list
         id: String,
+        /// Setting to replace
         field: Field,
+        /// One shell argument. Use an empty string for args to clear all arguments
         #[arg(allow_hyphen_values = true)]
         value: String,
     },
-    /// Restore a field's bundled default
-    Reset { id: String, field: Field },
-    /// Manage event-driven synchronization in the user systemd session
-    Watch { action: Watch },
+    /// Remove one override and synchronize immediately
+    ///
+    /// Restores the generated value for this field and retains other overrides.
+    /// Resetting args restores the bundled URL or file placeholder, if available.
+    #[command(
+        after_help = "Examples:\n  appimage-menu reset example.desktop args\n  appimage-menu reset example.desktop icon"
+    )]
+    Reset {
+        /// Desktop ID from list or an existing TOML section
+        id: String,
+        /// Setting to restore
+        field: Field,
+    },
+    /// Manage automatic synchronization through user systemd units
+    ///
+    /// The path unit watches the AppImage directory. The worker runs at login
+    /// and on changes, then exits. Use sync after manual configuration edits.
+    #[command(
+        after_help = "Examples:\n  appimage-menu watch enable\n  appimage-menu watch status\n  appimage-menu watch disable"
+    )]
+    Watch {
+        #[command(subcommand)]
+        action: Watch,
+    },
 }
-#[derive(ValueEnum, Clone)]
+
+#[derive(Subcommand)]
 enum Watch {
+    /// Sync now, install user units and start watching the configured directory
+    ///
+    /// Enables the watcher and login sync for future sessions. Requires a user
+    /// systemd session. Disable the previous Python watcher before switching.
+    #[command(after_help = "Example:\n  appimage-menu watch enable")]
     Enable,
+    /// Stop the watcher and disable automatic synchronization at login
+    ///
+    /// Retains configuration, launchers and unit files. Manual sync remains available.
+    #[command(after_help = "Example:\n  appimage-menu watch disable")]
     Disable,
+    /// Show the watcher and worker states from the user systemd session
+    ///
+    /// An enabled watcher normally shows active/waiting. Between updates the
+    /// worker normally reports inactive/dead and Result=success.
+    #[command(after_help = "Example:\n  appimage-menu watch status")]
     Status,
 }
 
 #[derive(ValueEnum, Clone)]
 enum Field {
+    /// Display name in the application menu
     Name,
+    /// Short description (GenericName)
     Description,
+    /// Longer description or tooltip (Comment)
     Comment,
+    /// Theme icon name or absolute image path
     Icon,
+    /// Complete desktop argument string, including any %U, %u, %F or %f
     Args,
+    /// Semicolon-separated desktop categories with a trailing semicolon
     Categories,
+    /// Space-separated KEY=VALUE assignments without the env command
     Env,
 }
 impl Field {
