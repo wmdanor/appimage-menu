@@ -81,7 +81,7 @@ impl Image {
     }
 }
 
-fn inventory(config: &Config) -> Result<BTreeMap<String, Vec<Image>>> {
+pub fn inventory(config: &Config) -> Result<BTreeMap<String, Vec<Image>>> {
     let mut groups = BTreeMap::<String, Vec<Image>>::new();
     if !config.directory.try_exists()? {
         return Ok(groups);
@@ -159,9 +159,7 @@ pub fn inspect(config: &Config, path: &Path) -> Result<()> {
         "Name: {}\nDesktop ID: {}\nVersion: {}",
         image.name, image.id, image.version
     );
-    if let Some(source) = config.github.get(&image.id) {
-        println!("GitHub: {} ({})", source.repository, source.asset);
-    }
+    crate::upgrade::describe(config, &image);
     let matches = inventory(config)?.remove(&image.id).unwrap_or_default();
     println!("Installed matches: {}", matches.len());
     if matches.is_empty()

@@ -14,7 +14,7 @@ pub struct Bundle {
 }
 
 // Read the embedded filesystem without executing the AppImage runtime.
-fn offset(file: &mut File) -> Result<u64> {
+pub fn offset(file: &mut File) -> Result<u64> {
     let mut header = [0; 64];
     file.read_exact(&mut header)?;
     ensure!(
