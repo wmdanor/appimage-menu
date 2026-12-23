@@ -45,10 +45,14 @@ impl TestHome {
         String::from_utf8(output.stdout).unwrap()
     }
     fn install(&self, name: &str) -> PathBuf {
-        let root = self.home.path().join(name);
+        self.bundle(name, name);
+        self.sync()
+    }
+    fn bundle(&self, stem: &str, name: &str) {
+        let root = self.home.path().join(stem);
         fs::create_dir_all(&root).unwrap();
         fs::write(
-            root.join(format!("{name}.desktop")),
+            root.join(format!("{stem}.desktop")),
             format!("[Desktop Entry]\nName={name}\nType=Application\nExec=AppRun %U\n"),
         )
         .unwrap();
@@ -70,12 +74,12 @@ impl TestHome {
         // A synthetic type 2 header points to a real SquashFS volume. No executable code.
         let mut bytes = vec![0; 128];
         bytes[..11].copy_from_slice(b"\x7fELF\x02\x01\x01\x00AI\x02");
+        bytes[18] = 62; // Synthetic x86_64 ELF header, never executed.
         bytes[40] = 64;
         bytes[58] = 64;
         bytes[60] = 1;
         bytes.extend(fs::read(payload).unwrap());
         fs::write(&self.original, bytes).unwrap();
-        self.sync()
     }
     fn sync(&self) -> PathBuf {
         self.run(&["sync"]);
@@ -346,6 +350,16 @@ fn environment_setting_can_be_reset() {
 fn every_command_has_usage_and_examples() {
     for command in [
         "init",
+        "update",
+        "open",
+        "handler",
+        "install",
+        "replace",
+        "uninstall",
+        "duplicates",
+        "inspect",
+        "upgrade",
+        "github",
         "sync",
         "list",
         "config",
@@ -461,4 +475,361 @@ fn hidden_id_falls_back_to_hash() {
         field(&path, "X-AppImage-Menu-Id"),
         path.file_name().unwrap().to_str().unwrap()
     );
+}
+
+#[test]
+fn initial_folder_is_created_and_saved_only_once() {
+    let test = TestHome::new();
+    fs::remove_dir(&test.folder).unwrap();
+    assert!(test.run(&["config"]).contains("/Applications\""));
+    test.run(&["init", "--directory", "~/My Apps"]);
+    assert!(test.home.path().join("My Apps").is_dir());
+    test.run(&["init"]);
+    assert!(test.run(&["config"]).contains("/My Apps\""));
+    assert!(!test.home.path().join("Applications").exists());
+    assert!(
+        !test
+            .command()
+            .args(["init", "--directory", "other"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn update_installs_only_newer_stable_tags_in_the_same_cargo_root() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let executable = bin.join("appimage-menu");
+    fs::copy(env!("CARGO_BIN_EXE_appimage-menu"), &executable).unwrap();
+    for (program, body) in [
+        (
+            "curl",
+            r#"echo "{\"tag_name\":\"$TAG\",\"draft\":false,\"prerelease\":false}""#,
+        ),
+        ("cargo", r#"echo "$@" > "$HOME/args""#),
+    ] {
+        let script = bin.join(program);
+        fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let run = |tag: &str, extra: &[&str]| {
+        Command::new(&executable)
+            .env("PATH", &bin)
+            .env("HOME", root)
+            .env("TAG", tag)
+            .arg("update")
+            .args(extra)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let args = root.join("args");
+    assert!(run("v99.0.0", &["--check"]));
+    assert!(!run("v99.0.0", &[]));
+    fs::write(
+        root.join(".crates.toml"),
+        r#"[v1]
+"appimage-menu 0.2.0 (test)" = ["appimage-menu"]"#,
+    )
+    .unwrap();
+    assert!(!run("v99.0.0-beta", &[]));
+    assert!(run("v0.0.1", &[]));
+    assert!(!args.exists());
+    assert!(run("v99.0.0", &[]));
+    assert_eq!(
+        fs::read_to_string(args).unwrap().trim(),
+        format!(
+            "install --locked --git https://github.com/wmdanor/appimage-menu.git --tag v99.0.0 --root {} appimage-menu",
+            root.display()
+        )
+    );
+    assert!(!root.join(".config").exists());
+}
+
+fn tool(test: &TestHome, name: &str, body: &str) -> Command {
+    use std::os::unix::fs::PermissionsExt;
+    let home = test.home.path();
+    let script = home.join(name);
+    fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = test.command();
+    command.env("PATH", format!("{}:/usr/bin:/bin", home.display()));
+    command
+}
+
+#[test]
+fn install_replace_and_uninstall_keep_arguments() {
+    let test = TestHome::new();
+    test.customize();
+    let file = test.home.path().join("Completely different.AppImage");
+    fs::copy(&test.original, &file).unwrap();
+    let path = file.to_str().unwrap();
+    assert!(
+        test.run(&["inspect", path])
+            .contains("Installed matches: 1")
+    );
+    assert!(
+        !test
+            .command()
+            .args(["install", path])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(file.exists() && test.original.exists());
+    test.run(&["replace", "--yes", path]);
+    assert!(!file.exists() && !test.original.exists());
+    let installed = test.folder.join(file.file_name().unwrap());
+    assert!(installed.exists());
+    let launchers = test.launchers();
+    assert_eq!(launchers.len(), 1);
+    assert_eq!(field(&launchers[0], "Name"), "Edited");
+    assert!(field(&launchers[0], "Exec").contains("--profile \"my work\""));
+    fs::copy(&installed, &file).unwrap();
+    test.run(&["uninstall", "Example.desktop", "--yes"]);
+    assert!(!installed.exists() && test.launchers().is_empty());
+    test.run(&["install", path]);
+    assert_eq!(field(&test.sync(), "Name"), "Edited");
+    assert!(installed.exists() && !file.exists());
+}
+
+#[test]
+fn unrelated_collision_and_duplicate_ids_are_preserved() {
+    let test = TestHome::new();
+    test.install("First");
+    let incoming = test.home.path().join(test.original.file_name().unwrap());
+    fs::rename(&test.original, &incoming).unwrap();
+    test.install("Second");
+    assert!(
+        !test
+            .command()
+            .arg("install")
+            .arg(&incoming)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(incoming.exists());
+    assert!(test.run(&["list"]).contains("Second.desktop"));
+    fs::copy(&test.original, &test.newer).unwrap();
+    assert_eq!(test.run(&["duplicates"]).lines().count(), 2);
+    assert!(
+        !test
+            .command()
+            .args(["uninstall", "Second.desktop", "--yes"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    test.run(&["uninstall", "--yes", test.newer.to_str().unwrap()]);
+    assert!(test.original.exists() && !test.newer.exists());
+}
+
+#[test]
+fn failed_sync_restores_previous_file_and_launcher() {
+    let test = TestHome::new();
+    test.install("Example");
+    let incoming = test.home.path().join("replacement.AppImage");
+    fs::copy(&test.original, &incoming).unwrap();
+    let result = tool(&test, "update-desktop-database", "exit 1")
+        .args(["replace", "--yes"])
+        .arg(&incoming)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(incoming.exists() && test.original.exists());
+    assert!(!test.folder.join("replacement.AppImage").exists());
+    assert!(test.run(&["list"]).contains("Old version.AppImage"));
+}
+
+#[test]
+fn kde_chooses_register_then_replace_and_honors_cancel() {
+    let test = TestHome::new();
+    test.install("Fixture");
+    let incoming = test.home.path().join("download.AppImage");
+    fs::rename(&test.original, &incoming).unwrap();
+    let dialog = |code: &str| {
+        let output = tool(
+            &test,
+            "kdialog",
+            r#"echo "$@" > "$HOME/dialog"
+exit "$CHOICE""#,
+        )
+        .env("CHOICE", code)
+        .arg("open")
+        .arg(&incoming)
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::read_to_string(test.home.path().join("dialog")).unwrap()
+    };
+    assert!(dialog("2").contains("--no-label Register"));
+    assert!(incoming.exists());
+    assert!(dialog("1").contains("--no-label Register"));
+    let first = test.folder.join("download.AppImage");
+    fs::rename(&first, &test.original).unwrap();
+    fs::copy(&test.original, &incoming).unwrap();
+    assert!(dialog("1").contains("--no-label Replace"));
+    assert!(first.exists() && !incoming.exists() && !test.original.exists());
+}
+
+#[test]
+fn github_checks_sha256_and_identity_before_replacing() {
+    use sha2::{Digest, Sha256};
+    let test = TestHome::new();
+    test.install("Wrong");
+    let payload = test.home.path().join("payload");
+    fs::rename(&test.original, &payload).unwrap();
+    test.install("Expected");
+    test.run(&[
+        "github",
+        "Expected.desktop",
+        "trusted/project",
+        "*.AppImage",
+    ]);
+    let run = |check: bool, valid: bool| {
+        let bytes = fs::read(&payload).unwrap();
+        let checksum = if valid {
+            format!("{:x}", Sha256::digest(&bytes))
+        } else {
+            "0".repeat(64)
+        };
+        let json = serde_json::json!({"tag_name":"v2","draft":false,"prerelease":false,"assets":[
+            {"name":"Tool-x86_64.AppImage","size":bytes.len(),"digest":format!("sha256:{checksum}"),"id":17},
+            {"name":"Tool-arm64.AppImage","size":23,"id":18}
+        ]});
+        tool(
+            &test,
+            "curl",
+            r#"case "$*" in
+        *trusted/project/releases/latest*) echo "$RELEASE";;
+        *trusted/project/releases/assets/17*) cat "$HOME/payload"; touch "$HOME/downloaded";;
+        *) exit 3;;
+        esac"#,
+        )
+        .env("RELEASE", json.to_string())
+        .args(["upgrade", if check { "--check" } else { "--yes" }])
+        .output()
+        .unwrap()
+    };
+    assert!(run(true, true).status.success());
+    assert!(!test.home.path().join("downloaded").exists());
+    assert!(!run(false, true).status.success());
+    let mut bytes = fs::read(&test.original).unwrap();
+    bytes[100] = 1;
+    fs::write(&payload, bytes).unwrap();
+    assert!(!run(false, false).status.success());
+    assert!(test.original.exists());
+    let result = run(false, true);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(!test.original.exists());
+    assert!(test.folder.join("Tool-x86_64.AppImage").exists());
+    assert!(
+        String::from_utf8(run(true, true).stdout)
+            .unwrap()
+            .contains("Already installed")
+    );
+}
+
+#[test]
+fn changed_id_requires_explicit_consent_and_migrates_preferences() {
+    let test = TestHome::new();
+    test.bundle("new", "Example");
+    let incoming = test.home.path().join("renamed.AppImage");
+    fs::rename(&test.original, &incoming).unwrap();
+    test.customize();
+    test.run(&["github", "Example.desktop", "trusted/project", "*.AppImage"]);
+    let defaults = test.home.path().join(".config/mimeapps.list");
+    fs::write(
+        &defaults,
+        "[Default Applications]\ntext/plain=Example.desktop;\n",
+    )
+    .unwrap();
+    assert!(
+        !test
+            .command()
+            .args(["replace", "--yes"])
+            .arg(&incoming)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(test.original.exists() && incoming.exists());
+    let result = tool(
+        &test,
+        "kdialog",
+        r#"echo "$@" > "$HOME/dialog"
+exit 1"#,
+    )
+    .arg("open")
+    .arg(&incoming)
+    .output()
+    .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let message = fs::read_to_string(test.home.path().join("dialog")).unwrap();
+    assert!(
+        message.contains("Previous ID: Example.desktop") && message.contains("New ID: new.desktop")
+    );
+    let launcher = test.sync();
+    assert_eq!(launcher.file_name().unwrap(), "new.desktop");
+    assert_eq!(field(&launcher, "Name"), "Edited");
+    assert!(field(&launcher, "Exec").contains("--profile \"my work\""));
+    assert!(test.run(&["config"]).contains("[github.\"new.desktop\"]"));
+    assert!(
+        fs::read_to_string(defaults)
+            .unwrap()
+            .contains("text/plain=new.desktop;")
+    );
+}
+
+#[test]
+fn handler_can_be_removed_without_touching_other_entries() {
+    let test = TestHome::new();
+    test.install("Example");
+    let home = test.home.path();
+    let xml = home.join(".local/share/mime/packages/appimage-menu.xml");
+    let entry = home.join(".local/share/applications/appimage-menu-open.desktop");
+    tool(&test, "update-mime-database", "exit 0");
+    let mut command = tool(&test, "kdialog", "exit 0");
+    command.args(["handler", "enable"]);
+    assert!(command.output().unwrap().status.success());
+    assert!(fs::read_to_string(&entry).unwrap().contains("open -- %f"));
+    assert!(xml.is_file());
+    fs::write(&entry, "unmanaged").unwrap();
+    assert!(!command.output().unwrap().status.success());
+    assert_eq!(fs::read_to_string(&entry).unwrap(), "unmanaged");
+    fs::remove_file(&entry).unwrap();
+    assert!(
+        tool(&test, "kdialog", "exit 0")
+            .args(["handler", "disable"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!xml.exists());
+    assert_eq!(test.launchers().len(), 1);
 }

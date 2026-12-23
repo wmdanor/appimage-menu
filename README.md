@@ -30,10 +30,16 @@ grep -F "  $archive" SHA256SUMS | sha256sum --check - &&
 Use a recent stable Rust toolchain. To install or update to a specific release, set the desired tag.
 
 ```sh
-cargo install --locked --git https://github.com/wmdanor/appimage-menu.git --tag v0.1.3 appimage-menu
+cargo install --locked --git https://github.com/wmdanor/appimage-menu.git --tag v0.2.0 appimage-menu
 ```
 
 For a local checkout use `cargo install --locked --path .`. Cargo normally installs to `~/.cargo/bin`. Ensure your chosen installation directory is on PATH. Run `appimage-menu --version` to verify it. After changing the binary location, run `appimage-menu watch enable` again if you use automatic sync.
+
+### Update the CLI
+
+Run `appimage-menu update --check` to compare your version with the latest stable GitHub release. Run `appimage-menu update` to install a newer release via Cargo using its exact tag and the same installation root. Both commands require curl. For standalone binaries, use `--check` and follow the Linux binary instructions above.
+
+Updates run only on request. They leave your AppImages, configuration and systemd units untouched. Versions before 0.2.0 need the install command above once.
 
 ### First run
 
@@ -46,7 +52,11 @@ appimage-menu watch enable
 appimage-menu watch status
 ```
 
-The default folder is `~/Programs/AppImages`. The CLI reads bundled metadata with `unsquashfs` and gives the owner permission to run valid images. Only regular files directly in the selected folder with a case-insensitive `.AppImage` extension are scanned. Use `appimage-menu directory "$HOME/Other Folder"` to select an existing folder. This updates the menu and the active watcher. Move your files separately.
+On first setup, `init` or `watch enable` prompts for a folder in a terminal. Press Enter for `~/Applications`. If `~/Programs/AppImages` already exists, the prompt suggests that legacy directory instead. Without a terminal the suggested folder is used automatically. To choose a folder explicitly, run `appimage-menu init --directory "$HOME/AppImages"` on first setup. The folder is created if missing. A saved path always takes precedence.
+
+Installing the CLI alone leaves your menu untouched. A fresh configuration starts with no app overrides. Automatic synchronization is off until you run `watch enable`.
+
+The CLI reads bundled metadata with `unsquashfs` and gives the owner permission to run valid images. Only regular files directly in the selected folder with a case-insensitive `.AppImage` extension are scanned. Use `appimage-menu directory "$HOME/Other Folder"` to select an existing folder. This updates the menu and the active watcher. Move your files separately.
 
 ### Switching from the Python script
 
@@ -72,9 +82,56 @@ Run `appimage-menu --help` for the command list, `appimage-menu --version` for t
 | `appimage-menu sync` | Save edits to managed desktop entries, refresh managed launchers and icons, and remove entries for missing files. Preferences survive removal. Retry once copying finishes if a file was incomplete. |
 | `appimage-menu list` | Print tab-separated desktop IDs, names and launch commands. Run sync first if the folder has pending changes. |
 | `appimage-menu config` | Print the effective TOML to stdout and its path to stderr. Before initialization this shows defaults and any legacy settings. |
-| `appimage-menu directory "$HOME/Programs/AppImages"` | Save the absolute path of an existing folder, sync it and update the active watcher. Move files separately. Entries for files missing from the new folder are removed. |
+| `appimage-menu directory "$HOME/AppImages"` | Save the absolute path of an existing folder, sync it and update the active watcher. Move files separately. Entries for files missing from the new folder are removed. |
 
-### Automatic updates
+### Manage AppImages
+
+Run `appimage-menu init` first. The following commands use regular type 2 AppImages with a valid desktop file in the image root. File inspection does not execute the application.
+
+| Command | Effect |
+| --- | --- |
+| `appimage-menu inspect ~/Downloads/Editor.AppImage` | Show the bundled name, desktop ID, version if provided, GitHub source and matching files. |
+| `appimage-menu install ~/Downloads/Editor.AppImage` | Move a new file into the selected folder. If an installed copy matches, offer to replace it. |
+| `appimage-menu replace ~/Downloads/Editor.AppImage` | Require one matching installation. Confirm before replacing, or use `--yes` for the same ID. |
+| `appimage-menu duplicates` | List desktop IDs found more than once and their file paths. |
+| `appimage-menu uninstall editor.desktop` | Delete the image and remove its launcher after confirmation. Keep preferences and update sources. Supply the full installed file path to select a duplicate. Use `--yes` to skip confirmation. |
+
+Matching uses the internal desktop ID even when the downloaded filename changes. When the ID changes, a unique exact match on the original bundled Name can be confirmed manually. The prompt identifies both IDs. Confirmation copies overrides, transfers the GitHub source and updates applicable MIME defaults. A conflicting launcher or configuration blocks migration. Neither a name nor an ID proves who published the file. Check the source before accepting a replacement.
+
+The incoming file is staged in the managed folder. The old image is kept for rollback during synchronization. The source is removed only after successful registration. Plain folder synchronization still allows side-by-side versions. Use the import commands for replacement.
+
+### Optional double-click integration
+
+Install KDialog, shared-mime-info and desktop-file-utils. The current dialog uses KDE's KDialog in all desktop environments. Preview it with `appimage-menu open ~/Downloads/Editor.AppImage` and choose Cancel to keep everything unchanged.
+
+- `appimage-menu handler enable` registers a user-level MIME type and hidden launcher for AppImage files. Reopen Dolphin to refresh its associations.
+- `appimage-menu handler disable` removes these two files and refreshes the MIME caches. Run this before uninstalling the CLI. Run enable again if you move the CLI.
+
+This provides a separate KDE dialog for AppImages. **Launch** starts the selected file once, granting owner execute permission if necessary. **Register** moves a new app into the configured folder. **Replace** appears instead when one installed application matches. Neither registration nor replacement launches the app. A file already in the managed directory only needs Launch or Cancel. Ambiguous matches stop the operation.
+
+### Update applications from GitHub Releases
+
+Use curl and choose a trusted public repository for each desktop ID. The following example uses Obsidian. Substitute the ID printed by `appimage-menu list` on your computer.
+
+```sh
+appimage-menu github obsidian.desktop obsidianmd/obsidian-releases 'Obsidian-*.AppImage'
+appimage-menu upgrade --check
+appimage-menu upgrade obsidian.desktop
+```
+
+The equivalent configuration is
+
+```toml
+[github."obsidian.desktop"]
+repository = "obsidianmd/obsidian-releases"
+asset = "Obsidian-*.AppImage"
+```
+
+Run `appimage-menu github ID` without a repository to remove the source. No sources are configured by default. `appimage-menu upgrade` processes all configured, installed apps. Use `upgrade ID --check` for a single read-only check. The separate `update` command updates the CLI.
+
+The asset glob must select one AppImage from the latest stable release after filtering common CPU labels. A GitHub SHA-256 digest is required. The check compares local bytes with that digest. A different build may be older than yours. Review the release before accepting or use `--yes` only if you accept that risk. A changed desktop ID still requires explicit confirmation. Downloads are verified for size, SHA-256, CPU and app identity before installation.
+
+### Automatic menu synchronization
 
 The `watch` group manages user systemd units. The path unit monitors the selected AppImage directory. Save manual TOML or menu edits with a separate `appimage-menu sync`.
 
@@ -86,7 +143,7 @@ The `watch` group manages user systemd units. The path unit monitors the selecte
 
 ### Customize a launcher
 
-Use `appimage-menu set <ID> <FIELD> <VALUE>` to replace a single setting and synchronize immediately. Replace `example.desktop` with an ID from the first column of `list`. Settings follow the bundled desktop filename across releases. Versions with the same ID share preferences. A changed internal ID requires a new entry.
+Use `appimage-menu set <ID> <FIELD> <VALUE>` to replace a single setting and synchronize immediately. Replace `example.desktop` with an ID from the first column of `list`. Settings follow the bundled desktop filename across releases. Versions with the same ID share preferences. For an ID change, use the confirmed replacement flow above to transfer preferences.
 
 | Field | Example | TOML setting and behavior |
 | --- | --- | --- |
@@ -105,7 +162,7 @@ Use `appimage-menu reset <ID> <FIELD>` to remove a single override and synchroni
 The same preferences are editable in `~/.config/appimage-menu/config.toml`. Use an absolute directory. For example:
 
 ```toml
-directory = "/home/alex/Programs/AppImages"
+directory = "/home/alex/Applications"
 
 [apps."example.desktop"]
 Name = "My notes"
