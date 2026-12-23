@@ -30,7 +30,7 @@ grep -F "  $archive" SHA256SUMS | sha256sum --check - &&
 Use a recent stable Rust toolchain. To install or update to a specific release, set the desired tag.
 
 ```sh
-cargo install --locked --git https://github.com/wmdanor/appimage-menu.git --tag v0.2.0 appimage-menu
+cargo install --locked --git https://github.com/wmdanor/appimage-menu.git --tag v0.3.0 appimage-menu
 ```
 
 For a local checkout use `cargo install --locked --path .`. Cargo normally installs to `~/.cargo/bin`. Ensure your chosen installation directory is on PATH. Run `appimage-menu --version` to verify it. After changing the binary location, run `appimage-menu watch enable` again if you use automatic sync.
@@ -90,7 +90,7 @@ Run `appimage-menu init` first. The following commands use regular type 2 AppIma
 
 | Command | Effect |
 | --- | --- |
-| `appimage-menu inspect ~/Downloads/Editor.AppImage` | Show the bundled name, desktop ID, version if provided, GitHub source and matching files. |
+| `appimage-menu inspect ~/Downloads/Editor.AppImage` | Show the bundled name, desktop ID, version if provided, embedded update information, effective source and matching files. |
 | `appimage-menu install ~/Downloads/Editor.AppImage` | Move a new file into the selected folder. If an installed copy matches, offer to replace it. |
 | `appimage-menu replace ~/Downloads/Editor.AppImage` | Require one matching installation. Confirm before replacing, or use `--yes` for the same ID. |
 | `appimage-menu duplicates` | List desktop IDs found more than once and their file paths. |
@@ -109,7 +109,42 @@ Install KDialog, shared-mime-info and desktop-file-utils. The current dialog use
 
 This provides a separate KDE dialog for AppImages. **Launch** starts the selected file once, granting owner execute permission if necessary. **Register** moves a new app into the configured folder. **Replace** appears instead when one installed application matches. Neither registration nor replacement launches the app. A file already in the managed directory only needs Launch or Cancel. Ambiguous matches stop the operation.
 
-### Update applications from GitHub Releases
+### Update installed AppImages
+
+Run these commands only for applications you trust. Checks contact the configured or embedded source. Neither menu synchronization nor double-click registration checks for updates.
+
+```sh
+appimage-menu inspect ~/Downloads/Editor.AppImage
+appimage-menu upgrade --check
+appimage-menu upgrade editor.desktop --check
+appimage-menu upgrade editor.desktop
+```
+
+Without an ID, `upgrade` checks every installed application and prompts before each replacement. Use `--yes` to accept same-ID updates including possible downgrades. The separate `update` command updates the CLI.
+
+The CLI selects a source for each app in this order.
+
+1. A manual GitHub override for its desktop ID, if configured. A failed override does not trigger an automatic fallback.
+2. The Type 2 AppImage's ELF `.upd_info` section. Both `zsync` and `gh-releases-zsync` are supported, including named tags like `continuous`.
+3. If neither exists, the app is skipped. A malformed or unsupported entry is reported without running the updater for it.
+
+Inspection reads the metadata locally without launching the app. For embedded checks and delta downloads, put [AppImageUpdate's appimageupdatetool](https://github.com/AppImageCommunity/AppImageUpdate/releases) on PATH under the name `appimageupdatetool`. Verify the helper with `appimageupdatetool --version`. If using its AppImage build without FUSE, set `APPIMAGE_EXTRACT_AND_RUN=1`. Manual GitHub overrides work independently with curl.
+
+The helper checks for changes and updates a private copy using zsync. This saves network traffic but still needs temporary disk space. The CLI preserves the installed filename for this transport, checks the result's desktop ID and CPU architecture and applies the usual replacement and rollback logic. An ID change needs explicit confirmation. A zsync checksum does not authenticate the publisher.
+
+#### Publishing your own AppImage
+
+Use [appimagetool](https://docs.appimage.org/packaging-guide/optional/updates.html) with an update string when creating the AppImage. For GitHub Releases, replace the owner, repository and asset pattern with your own. Use a separate pattern for each architecture.
+
+```sh
+appimagetool -u 'gh-releases-zsync|owner|editor|latest|Editor-*-x86_64.AppImage.zsync' \
+  Editor.AppDir Editor-1.0.0-x86_64.AppImage
+appimage-menu inspect Editor-1.0.0-x86_64.AppImage
+```
+
+Publish the resulting AppImage and its matching `.zsync` sidecar together in each release. Keep the internal desktop ID stable. For self-hosted updates use a stable URL such as `zsync|https://example.org/Editor-x86_64.AppImage.zsync` on a server supporting HTTP range requests. Include the metadata in every build. Existing images with an empty section need a manual upgrade or override to get started.
+
+### Manual GitHub Releases override
 
 Use curl and choose a trusted public repository for each desktop ID. The following example uses Obsidian. Substitute the ID printed by `appimage-menu list` on your computer.
 
@@ -127,7 +162,7 @@ repository = "obsidianmd/obsidian-releases"
 asset = "Obsidian-*.AppImage"
 ```
 
-Run `appimage-menu github ID` without a repository to remove the source. No sources are configured by default. `appimage-menu upgrade` processes all configured, installed apps. Use `upgrade ID --check` for a single read-only check. The separate `update` command updates the CLI.
+Run `appimage-menu github ID` without a repository to remove the override and restore automatic detection. A fresh configuration has no overrides.
 
 The asset glob must select one AppImage from the latest stable release after filtering common CPU labels. A GitHub SHA-256 digest is required. The check compares local bytes with that digest. A different build may be older than yours. Review the release before accepting or use `--yes` only if you accept that risk. A changed desktop ID still requires explicit confirmation. Downloads are verified for size, SHA-256, CPU and app identity before installation.
 

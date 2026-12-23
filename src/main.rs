@@ -4,6 +4,7 @@ mod github;
 mod manage;
 mod menu;
 mod update;
+mod upgrade;
 mod watcher;
 
 use anyhow::{Context, Result, ensure};
@@ -45,7 +46,7 @@ enum Action {
         after_help = "Examples:\n  appimage-menu handler enable\n  appimage-menu handler disable"
     )]
     Handler { action: desktop::Mode },
-    /// Show the internal app ID, version and installed matches without running the file
+    /// Show the app ID, version, update sources and matches without executing the file
     #[command(after_help = "Example:\n  appimage-menu inspect ~/Downloads/Editor.AppImage")]
     Inspect { file: PathBuf },
     /// Find multiple files with the same bundled desktop ID
@@ -77,7 +78,8 @@ enum Action {
     },
     /// Configure a trusted public GitHub repository and asset glob for an AppImage
     ///
-    /// Pass the ID alone to remove its update source. Quote the asset pattern.
+    /// Overrides embedded update info. Pass just the ID to restore automatic detection.
+    /// Quote the asset pattern to prevent shell expansion.
     #[command(
         after_help = "Examples:\n  appimage-menu github editor.desktop owner/project '*x86_64.AppImage'\n  appimage-menu github editor.desktop"
     )]
@@ -87,16 +89,18 @@ enum Action {
         repository: Option<String>,
         asset: Option<String>,
     },
-    /// Check or install the latest stable GitHub release for one or all configured apps
+    /// Check or install updates for one or all installed AppImages
     ///
-    /// Requires curl and a GitHub SHA-256 digest. A different build may be older.
+    /// Reads embedded zsync and gh-releases-zsync metadata with appimageupdatetool
+    /// on PATH. A manual GitHub source overrides metadata and uses curl instead.
+    /// Run inspect to see the selected source. Only update trusted applications.
     /// Confirm each change unless --yes is set. Use update to upgrade the CLI itself.
     #[command(
         after_help = "Examples:\n  appimage-menu upgrade --check\n  appimage-menu upgrade editor.desktop"
     )]
     Upgrade {
         id: Option<String>,
-        /// Compare checksums without downloading AppImages
+        /// Check update sources without installing or downloading a replacement
         #[arg(long)]
         check: bool,
         /// Accept different builds for identical IDs, including possible downgrades
@@ -494,7 +498,7 @@ fn main() -> Result<()> {
         }
         Action::Upgrade { id, check, yes } => {
             drop(lock);
-            return github::upgrade(&paths, &home, &mut config, id, check, yes);
+            return upgrade::run(&paths, &home, &mut config, id, check, yes);
         }
         _ => {}
     }

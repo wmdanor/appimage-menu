@@ -833,3 +833,142 @@ fn handler_can_be_removed_without_touching_other_entries() {
     assert!(!xml.exists());
     assert_eq!(test.launchers().len(), 1);
 }
+
+// Extend the synthetic ELF with a string table and a padded .upd_info section.
+// The SquashFS volume starts immediately after the three section headers.
+fn with_update_info(test: &TestHome, info: &str) {
+    test.bundle("Editor", "Editor");
+    let original = fs::read(&test.original).unwrap();
+    let mut data = vec![0u8; 512 + 3 * 64];
+    data[..64].copy_from_slice(&original[..64]);
+    data[40..48].copy_from_slice(&512u64.to_le_bytes());
+    data[52] = 64;
+    data[60] = 3;
+    data[62] = 1;
+    let names = b"\0.shstrtab\0.upd_info\0";
+    data[64..64 + names.len()].copy_from_slice(names);
+    data[128..128 + info.len()].copy_from_slice(info.as_bytes());
+    for (start, name, kind, offset, size) in [
+        (576, 1, 3, 64u64, names.len() as u64),
+        (640, 11, 1, 128u64, 384u64),
+    ] {
+        data[start] = name;
+        data[start + 4] = kind;
+        data[start + 24..start + 32].copy_from_slice(&offset.to_le_bytes());
+        data[start + 32..start + 40].copy_from_slice(&size.to_le_bytes());
+    }
+    data.extend_from_slice(&original[128..]);
+    fs::write(&test.original, data).unwrap();
+    test.sync();
+}
+
+#[test]
+fn embedded_update_uses_private_copy_and_retains_launch_options() {
+    let test = TestHome::new();
+    let info = "gh-releases-zsync|owner|repo|continuous|Editor-*.AppImage.zsync";
+    with_update_info(&test, info);
+    test.run(&["set", "Editor.desktop", "args", "--work %U"]);
+    let original = fs::read(&test.original).unwrap();
+    let inspection = test.run(&["inspect", test.original.to_str().unwrap()]);
+    assert!(inspection.contains(info), "{inspection}");
+    let command = |mode: &str, args: &[&str]| {
+        tool(
+            &test,
+            "appimageupdatetool",
+            r#"
+test "$1" = "--update-info" && test "$2" = "$INFO" || exit 12
+case "$3" in
+--check-for-update) exit 1;;
+--overwrite)
+    test "$4" != "$ORIGINAL" || exit 13
+    printf updated >> "$4"
+    test "$MODE" = success || exit 2;;
+*) exit 14;;
+esac"#,
+        )
+        .env("INFO", info)
+        .env("MODE", mode)
+        .env("ORIGINAL", &test.original)
+        .args(args)
+        .output()
+        .unwrap()
+    };
+    let check = command("check", &["upgrade", "--check"]);
+    assert!(check.status.success());
+    assert!(
+        String::from_utf8(check.stdout)
+            .unwrap()
+            .contains("Update available")
+    );
+    assert_eq!(fs::read(&test.original).unwrap(), original);
+    assert!(!command("failure", &["upgrade", "--yes"]).status.success());
+    assert_eq!(fs::read(&test.original).unwrap(), original);
+    let updated = command("success", &["upgrade", "Editor.desktop", "--yes"]);
+    assert!(
+        updated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
+    assert!(fs::read(&test.original).unwrap().ends_with(b"updated"));
+    assert!(test.run(&["list"]).contains("--work %U"));
+}
+
+#[test]
+fn manual_override_wins_and_removal_restores_direct_zsync() {
+    let test = TestHome::new();
+    with_update_info(&test, "zsync|https://example.org/current.zsync");
+    test.run(&["github", "Editor.desktop", "owner/repo", "*.AppImage"]);
+    let inspect = || test.run(&["inspect", test.original.to_str().unwrap()]);
+    assert!(inspect().contains("Update source: GitHub override"));
+    tool(
+        &test,
+        "appimageupdatetool",
+        r#"touch "$HOME/helper-called"
+exit 0"#,
+    );
+    let response = tool(
+        &test,
+        "curl",
+        r#"echo "$@" > "$HOME/request"
+exit 22"#,
+    )
+    .args(["upgrade", "--check"])
+    .output()
+    .unwrap();
+    assert!(!response.status.success());
+    let home = test.home.path();
+    assert!(
+        fs::read_to_string(home.join("request"))
+            .unwrap()
+            .contains("owner/repo/releases/latest")
+    );
+    assert!(!home.join("helper-called").exists());
+    test.run(&["github", "Editor.desktop"]);
+    assert!(inspect().contains("Update source: embedded"));
+    let checked = tool(
+        &test,
+        "appimageupdatetool",
+        r#"test "$2" = "zsync|https://example.org/current.zsync" || exit 4
+exit 0"#,
+    )
+    .args(["upgrade", "--check"])
+    .output()
+    .unwrap();
+    assert!(checked.status.success());
+    assert!(
+        String::from_utf8(checked.stdout)
+            .unwrap()
+            .contains("Already installed")
+    );
+}
+
+#[test]
+fn no_metadata_does_not_invoke_any_updater() {
+    let test = TestHome::new();
+    test.install("Plain");
+    let output = test.run(&["upgrade", "--check"]);
+    assert!(
+        output.contains("no embedded update information"),
+        "{output}"
+    );
+}

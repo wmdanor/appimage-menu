@@ -1,14 +1,11 @@
-use crate::{
-    Config, Paths,
-    manage::{self, Image},
-};
+use crate::manage::{self, Image};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -93,19 +90,14 @@ fn compatible(name: &str, machine: u16) -> bool {
         })
 }
 
-fn one(
-    paths: &Paths,
-    home: &Path,
-    config: &mut Config,
-    id: &str,
+pub fn download(
+    old: &Image,
     source: &Source,
+    directory: &Path,
     check: bool,
     yes: bool,
-) -> Result<()> {
-    let Some(old) = manage::matching(config, id)? else {
-        println!("{id}: not installed, skipping");
-        return Ok(());
-    };
+) -> Result<Option<PathBuf>> {
+    let id = &old.id;
     let response = api(&source.repository, "latest")
         .args(["--max-time", "30"])
         .output()
@@ -159,14 +151,14 @@ fn one(
     );
     if digest(&old.path)? == expected {
         println!("Already installed");
-        return Ok(());
+        return Ok(None);
     }
     println!(
         "Different build (installed version: {}). Version order unknown.",
         old.version
     );
     if check {
-        return Ok(());
+        return Ok(None);
     }
     if !yes {
         manage::confirm(&format!(
@@ -174,8 +166,7 @@ fn one(
             old.path.display()
         ))?;
     }
-    let directory = tempfile::tempdir()?;
-    let download = directory.path().join(&asset.name);
+    let download = directory.join(&asset.name);
     let status = api(&source.repository, &format!("assets/{}", asset.id))
         .args([
             "--max-time",
@@ -193,43 +184,5 @@ fn one(
             && digest(&download)? == expected,
         "release download or SHA-256 verification failed"
     );
-    let image = Image::read(&download)?;
-    if image.id != id {
-        manage::confirm_migration(&old, &image)?;
-    }
-    let _lock = paths.lock()?;
-    ensure!(
-        *config == paths.load(home)?,
-        "configuration changed during download"
-    );
-    let current = manage::matching(config, id)?.context("app removed during download")?;
-    ensure!(current.path == old.path, "app moved during download");
-    manage::change(paths, config, Some(&old), Some(&image))
-}
-
-pub fn upgrade(
-    paths: &Paths,
-    home: &Path,
-    config: &mut Config,
-    id: Option<String>,
-    check: bool,
-    yes: bool,
-) -> Result<()> {
-    let mut sources = config.github.clone();
-    if let Some(selected) = id {
-        sources.retain(|key, _| *key == selected);
-    }
-    ensure!(
-        !sources.is_empty(),
-        "no matching sources. See appimage-menu github --help"
-    );
-    let mut failed = false;
-    for (key, source) in sources {
-        if let Err(error) = one(paths, home, config, &key, &source, check, yes) {
-            eprintln!("{key}: {error:#}");
-            failed = true;
-        }
-    }
-    ensure!(!failed, "one or more upgrades failed");
-    Ok(())
+    Ok(Some(download))
 }
