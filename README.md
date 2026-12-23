@@ -1,8 +1,14 @@
 # appimage-menu
 
-A Linux CLI for integrating type 2 AppImages into desktop application menus. It writes freedesktop.org desktop entries and extracts icons with `unsquashfs`. It marks valid images executable for their owner and removes managed launchers and icons when the files disappear.
+Manage AppImages in your Linux application menu from the command line. Drop a type 2 AppImage into a folder to add its launcher and icon. Remove the file to remove its menu entry. Customize names, icons and launch arguments with the CLI, a menu editor or a TOML file.
 
-Tested with KDE Plasma and KMenuEdit. Other Linux application menus that read XDG desktop entries may also work. Automatic updates require a systemd user session. Manual synchronization works independently of systemd.
+## Desktop compatibility
+
+`appimage-menu` targets Linux desktop environments and application launchers that read standard [freedesktop.org desktop entries](https://specifications.freedesktop.org/desktop-entry/latest/). It writes `.desktop` files to `~/.local/share/applications` by default.
+
+- **Tested on** KDE Plasma with KMenuEdit.
+- **Manual sync** runs on demand with `appimage-menu sync`.
+- **Automatic sync** requires a systemd user session. Run `appimage-menu watch enable` to sync at login and when the folder changes.
 
 ## Install
 
@@ -24,7 +30,7 @@ grep -F "  $archive" SHA256SUMS | sha256sum --check - &&
 Use a recent stable Rust toolchain. To install or update to a specific release, set the desired tag.
 
 ```sh
-cargo install --locked --git https://github.com/wmdanor/appimage-menu.git --tag v0.1.1 appimage-menu
+cargo install --locked --git https://github.com/wmdanor/appimage-menu.git --tag v0.1.3 appimage-menu
 ```
 
 For a local checkout use `cargo install --locked --path .`. Cargo normally installs to `~/.cargo/bin`. Ensure your chosen installation directory is on PATH. Run `appimage-menu --version` to verify it. After changing the binary location, run `appimage-menu watch enable` again if you use automatic sync.
@@ -40,7 +46,7 @@ appimage-menu watch enable
 appimage-menu watch status
 ```
 
-The default folder is `~/Programs/AppImages`. Only regular files directly in the selected folder with a case-insensitive `.AppImage` extension are scanned. Use `appimage-menu directory "$HOME/Other Folder"` to select an existing folder. This updates the menu and the active watcher. Move your files separately.
+The default folder is `~/Programs/AppImages`. The CLI reads bundled metadata with `unsquashfs` and gives the owner permission to run valid images. Only regular files directly in the selected folder with a case-insensitive `.AppImage` extension are scanned. Use `appimage-menu directory "$HOME/Other Folder"` to select an existing folder. This updates the menu and the active watcher. Move your files separately.
 
 ### Switching from the Python script
 
@@ -63,7 +69,7 @@ Run `appimage-menu --help` for the command list, `appimage-menu --version` for t
 | Command | Effect |
 | --- | --- |
 | `appimage-menu init` | Create the configured folder and TOML if needed, import existing preferences on first use and sync once. Safe to repeat. |
-| `appimage-menu sync` | Capture KMenuEdit changes, refresh managed launchers and icons, and remove entries for missing files. Preferences survive removal. Retry once copying finishes if a file was incomplete. |
+| `appimage-menu sync` | Save edits to managed desktop entries, refresh managed launchers and icons, and remove entries for missing files. Preferences survive removal. Retry once copying finishes if a file was incomplete. |
 | `appimage-menu list` | Print tab-separated desktop IDs, names and launch commands. Run sync first if the folder has pending changes. |
 | `appimage-menu config` | Print the effective TOML to stdout and its path to stderr. Before initialization this shows defaults and any legacy settings. |
 | `appimage-menu directory "$HOME/Programs/AppImages"` | Save the absolute path of an existing folder, sync it and update the active watcher. Move files separately. Entries for files missing from the new folder are removed. |
@@ -111,7 +117,9 @@ ExecArguments = '--profile "Work notes" %U'
 ExecPrefix = "env LANG=en_GB.UTF-8 "
 ```
 
-Run `appimage-menu sync` after editing TOML or KMenuEdit. A sync captures changes from KMenuEdit before applying the CLI command. Sync between editing in KMenuEdit and editing TOML to avoid conflicts. Saving settings reserializes the TOML and can remove comments. Configuration, state and data paths respect the corresponding XDG environment variables.
+After editing a managed `.desktop` entry in a menu editor, run `appimage-menu sync` to save supported changes to TOML. If you also edit the TOML file directly, sync between edits to avoid conflicts. Run `appimage-menu sync` again to apply your TOML changes.
+
+Saving settings reserializes the TOML and can remove comments. Configuration, state and data paths respect the corresponding XDG environment variables.
 
 ## Development
 
