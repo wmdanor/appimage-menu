@@ -1,6 +1,6 @@
 [package]
 name = "appimage-menu"
-version = "0.1.3"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Manage AppImage launchers, icons and launch options in Linux application menus"
@@ -8,8 +8,11 @@ description = "Manage AppImage launchers, icons and launch options in Linux appl
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+glob = "0.3"
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 toml = "1"
+unicode-width = "0.2"

@@ -1,5 +1,9 @@
 mod archive;
+mod desktop;
+mod github;
+mod manage;
 mod menu;
+mod update;
 mod watcher;
 
 use anyhow::{Context, Result, ensure};
@@ -8,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::Write,
+    io::{IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
@@ -28,13 +32,103 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Show a KDE dialog to launch once, register a new image or replace a matching ID
+    ///
+    /// Requires kdialog. Registration moves the file without launching it.
+    #[command(after_help = "Example:\n  appimage-menu open ~/Downloads/Editor.AppImage")]
+    Open { file: PathBuf },
+    /// Enable or remove the optional AppImage double-click handler for this user
+    ///
+    /// Uses KDialog and a dedicated MIME type for .AppImage files. Reopen Dolphin
+    /// after changing this setting. No other executable types are registered.
+    #[command(
+        after_help = "Examples:\n  appimage-menu handler enable\n  appimage-menu handler disable"
+    )]
+    Handler { action: desktop::Mode },
+    /// Show the internal app ID, version and installed matches without running the file
+    #[command(after_help = "Example:\n  appimage-menu inspect ~/Downloads/Editor.AppImage")]
+    Inspect { file: PathBuf },
+    /// Find multiple files with the same bundled desktop ID
+    #[command(after_help = "Example:\n  appimage-menu duplicates")]
+    Duplicates,
+    /// Move a new AppImage into the managed folder, or confirm a matching replacement
+    ///
+    /// A changed ID requires an exact internal name match and explicit confirmation.
+    #[command(after_help = "Example:\n  appimage-menu install ~/Downloads/Editor.AppImage")]
+    Install { file: PathBuf },
+    /// Replace one installed AppImage by bundled desktop ID or confirmed internal name
+    ///
+    /// The incoming file is moved after synchronization. No version order is assumed.
+    #[command(after_help = "Example:\n  appimage-menu replace ~/Downloads/Editor.AppImage")]
+    Replace {
+        file: PathBuf,
+        /// Confirm replacement for identical IDs only
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Delete an installed image and launcher after confirmation, retaining preferences
+    #[command(after_help = "Example:\n  appimage-menu uninstall editor.desktop")]
+    Uninstall {
+        /// Desktop ID or exact installed path to disambiguate duplicates
+        target: String,
+        /// Confirm deletion without a prompt
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Configure a trusted public GitHub repository and asset glob for an AppImage
+    ///
+    /// Pass the ID alone to remove its update source. Quote the asset pattern.
+    #[command(
+        after_help = "Examples:\n  appimage-menu github editor.desktop owner/project '*x86_64.AppImage'\n  appimage-menu github editor.desktop"
+    )]
+    Github {
+        id: String,
+        #[arg(requires = "asset")]
+        repository: Option<String>,
+        asset: Option<String>,
+    },
+    /// Check or install the latest stable GitHub release for one or all configured apps
+    ///
+    /// Requires curl and a GitHub SHA-256 digest. A different build may be older.
+    /// Confirm each change unless --yes is set. Use update to upgrade the CLI itself.
+    #[command(
+        after_help = "Examples:\n  appimage-menu upgrade --check\n  appimage-menu upgrade editor.desktop"
+    )]
+    Upgrade {
+        id: Option<String>,
+        /// Compare checksums without downloading AppImages
+        #[arg(long)]
+        check: bool,
+        /// Accept different builds for identical IDs, including possible downgrades
+        #[arg(long, conflicts_with = "check")]
+        yes: bool,
+    },
+    /// Update appimage-menu to the latest stable GitHub release via Cargo
+    ///
+    /// Uses curl to check GitHub. If a newer release exists, runs cargo install
+    /// with its exact tag in the current Cargo installation. Leaves AppImages,
+    /// settings and systemd units alone. For standalone binaries use --check
+    /// and download the new archive from GitHub Releases.
+    #[command(after_help = "Examples:\n  appimage-menu update --check\n  appimage-menu update")]
+    Update {
+        /// Report the installed and latest versions without installing anything
+        #[arg(long)]
+        check: bool,
+    },
     /// Initialize the AppImage folder and configuration, then synchronize once
     ///
-    /// Creates the configured directory (default ~/Programs/AppImages). On first
-    /// use, imports presentation.json and existing managed launchers. Repeated
-    /// runs retain preferences. Use watch enable for automatic updates.
-    #[command(after_help = "Example:\n  appimage-menu init")]
-    Init,
+    /// On first use, choose a folder in the terminal or pass --directory.
+    /// Enter or non-interactive use accepts ~/Applications (or an existing
+    /// ~/Programs/AppImages for legacy users). Imports existing preferences.
+    /// Later runs reuse the saved folder. Use watch enable for automatic sync.
+    #[command(
+        after_help = "Examples:\n  appimage-menu init\n  appimage-menu init --directory \"$HOME/AppImages\""
+    )]
+    Init {
+        /// Create and use this folder on first setup. Use directory to change it later.
+        #[arg(long)]
+        directory: Option<PathBuf>,
+    },
     /// Save launcher edits and refresh the application menu once
     ///
     /// Scans regular type 2 .AppImage files in the configured directory, marks
@@ -60,7 +154,7 @@ enum Action {
     ///
     /// Stores the absolute path. Files stay where they are. Launchers for files
     /// absent from the selected folder are removed. Subdirectories are skipped.
-    #[command(after_help = "Example:\n  appimage-menu directory \"$HOME/Programs/AppImages\"")]
+    #[command(after_help = "Example:\n  appimage-menu directory \"$HOME/AppImages\"")]
     Directory {
         /// Existing directory containing AppImages
         path: PathBuf,
@@ -113,7 +207,8 @@ enum Watch {
     /// Sync now, install user units and start watching the configured directory
     ///
     /// Enables the watcher and login sync for future sessions. Requires a user
-    /// systemd session. Disable the previous Python watcher before switching.
+    /// systemd session. On first use, selects a folder just like init.
+    /// Disable the previous Python watcher before switching.
     #[command(after_help = "Example:\n  appimage-menu watch enable")]
     Enable,
     /// Stop the watcher and disable automatic synchronization at login
@@ -166,6 +261,8 @@ struct Config {
     directory: PathBuf,
     #[serde(default)]
     apps: BTreeMap<String, Fields>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    github: BTreeMap<String, github::Source>,
 }
 impl Config {
     fn validate(&self) -> Result<()> {
@@ -174,6 +271,10 @@ impl Config {
                 && clean(self.directory.to_str().context("directory must be UTF-8")?),
             "directory must be an absolute, single-line path"
         );
+        for (id, source) in &self.github {
+            ensure!(archive::valid_id(id), "invalid desktop ID");
+            source.validate()?;
+        }
         for (id, values) in &self.apps {
             ensure!(clean(id) && !id.is_empty(), "invalid app ID");
             for (key, value) in values {
@@ -209,6 +310,12 @@ struct Paths {
     units: PathBuf,
 }
 impl Paths {
+    fn lock(&self) -> Result<fs::File> {
+        fs::create_dir_all(&self.state)?;
+        let lock = fs::File::create(self.state.join("sync.lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
     fn new(home: &Path) -> Self {
         let xdg = |key: &str, default: &str| {
             env::var_os(key)
@@ -234,8 +341,13 @@ impl Paths {
         }
         let legacy = self.state.join("presentation.json");
         let mut config = Config {
-            directory: home.join("Programs/AppImages"),
+            directory: if home.join("Programs/AppImages").is_dir() {
+                home.join("Programs/AppImages")
+            } else {
+                home.join("Applications")
+            },
             apps: BTreeMap::new(),
+            github: BTreeMap::new(),
         };
         if legacy.try_exists()? {
             match serde_json::from_slice(&fs::read(&legacy)?) {
@@ -290,10 +402,52 @@ fn parse_entry(text: &str) -> Fields {
     fields
 }
 
+fn initial_directory(home: &Path, suggested: &Path, explicit: Option<&Path>) -> Result<PathBuf> {
+    let selected = if let Some(path) = explicit {
+        ensure!(!path.as_os_str().is_empty(), "empty directory");
+        path.to_owned()
+    } else if std::io::stdin().is_terminal() {
+        eprint!(
+            "AppImage folder [{}] (Enter to accept): ",
+            suggested.display()
+        );
+        std::io::stderr().flush()?;
+        let mut input = String::new();
+        ensure!(
+            std::io::stdin().read_line(&mut input)? > 0,
+            "setup cancelled"
+        );
+        match input.trim() {
+            "" => return Ok(suggested.to_owned()),
+            "~" => home.to_owned(),
+            path => PathBuf::from(path),
+        }
+    } else {
+        return Ok(suggested.to_owned());
+    };
+    let path = match selected.strip_prefix("~") {
+        Ok(suffix) => home.join(suffix),
+        Err(_) => env::current_dir()?.join(selected),
+    };
+    ensure!(
+        clean(path.to_str().context("directory must be UTF-8")?),
+        "invalid directory"
+    );
+    Ok(path)
+}
+
 fn main() -> Result<()> {
     let action = Cli::parse().command;
+    if let Action::Update { check } = action {
+        return update::run(check);
+    }
     let home = PathBuf::from(env::var_os("HOME").context("HOME is required")?);
     let paths = Paths::new(&home);
+    match action {
+        Action::Handler { action } => return desktop::handler(&paths, action),
+        Action::Open { file } => return desktop::open(&paths, &home, &file),
+        _ => {}
+    }
     let enable = match &action {
         Action::Watch {
             action: Watch::Disable,
@@ -306,11 +460,44 @@ fn main() -> Result<()> {
         } => true,
         _ => false,
     };
-    fs::create_dir_all(&paths.state)?;
-    let lock = fs::File::create(paths.state.join("sync.lock"))?;
-    lock.lock()?;
+    let lock = paths.lock()?;
     let mut config = paths.load(&home)?;
     config.validate()?;
+    match action {
+        Action::Inspect { file } => return manage::inspect(&config, &file),
+        Action::Duplicates => return manage::duplicates(&config),
+        Action::Install { file } => {
+            return manage::import(&paths, &mut config, &file, false, false);
+        }
+        Action::Replace { file, yes } => {
+            return manage::import(&paths, &mut config, &file, true, yes);
+        }
+        Action::Uninstall { target, yes } => {
+            return manage::uninstall(&paths, &mut config, &target, yes);
+        }
+        Action::Github {
+            id,
+            repository,
+            asset,
+        } => {
+            if let (Some(repository), Some(asset)) = (repository, asset) {
+                config
+                    .github
+                    .insert(id, github::Source { repository, asset });
+            } else {
+                config
+                    .github
+                    .remove(&id)
+                    .context("no GitHub source configured for this ID")?;
+            }
+            return paths.save(&config);
+        }
+        Action::Upgrade { id, check, yes } => {
+            drop(lock);
+            return github::upgrade(&paths, &home, &mut config, id, check, yes);
+        }
+        _ => {}
+    }
     if matches!(action, Action::Config) {
         eprintln!("{}", paths.config.display());
         print!("{}", toml::to_string_pretty(&config)?);
@@ -322,13 +509,27 @@ fn main() -> Result<()> {
     if enable {
         watcher::check_conflicts(&paths)?;
     }
+    if enable || matches!(action, Action::Init { .. }) {
+        let explicit = match &action {
+            Action::Init { directory } => directory.as_deref(),
+            _ => None,
+        };
+        if paths.config.try_exists()? {
+            ensure!(
+                explicit.is_none(),
+                "already initialized, use appimage-menu directory to change folders"
+            );
+        } else {
+            config.directory = initial_directory(&home, &config.directory, explicit)?;
+        }
+    }
     let before = config.clone();
     let launchers = menu::capture(&paths, &mut config)?;
     match action {
         Action::Directory { path } => {
             config.directory = fs::canonicalize(path).context("choose an existing directory")?
         }
-        Action::Init
+        Action::Init { .. }
         | Action::Watch {
             action: Watch::Enable,
         } => fs::create_dir_all(&config.directory)?,

@@ -168,7 +168,7 @@ pub fn capture(paths: &Paths, config: &mut Config) -> Result<Launchers> {
     Ok(entries)
 }
 
-fn version(info: &fs::Metadata) -> String {
+pub fn version(info: &fs::Metadata) -> String {
     format!(
         "{}:{}:{}:{}",
         info.dev(),
@@ -178,7 +178,7 @@ fn version(info: &fs::Metadata) -> String {
     )
 }
 
-fn quote(source: &str) -> String {
+pub fn quote(source: &str) -> String {
     let mut output = String::from("\"");
     for character in source.chars() {
         match character {
@@ -347,7 +347,7 @@ fn write_launcher(path: &Path, fields: &Fields) -> Result<bool> {
     Ok(true)
 }
 
-fn migrate_defaults(path: &Path, renames: &BTreeMap<String, String>) -> Result<()> {
+pub fn migrate_defaults(path: &Path, renames: &BTreeMap<String, String>) -> Result<()> {
     if renames.is_empty() || !path.try_exists()? {
         return Ok(());
     }
