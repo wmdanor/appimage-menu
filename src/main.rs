@@ -18,6 +18,7 @@ type Fields = BTreeMap<String, String>;
 #[command(
     version,
     about,
+    long_about = "Manage AppImage launchers, icons and launch options in Linux application menus.\n\nWorks with menus that read freedesktop.org .desktop entries. Tested on KDE Plasma with KMenuEdit. Automatic sync requires a systemd user session. Run 'appimage-menu sync' for manual updates.",
     after_help = "Quick start:\n  appimage-menu init\n  appimage-menu list\n  appimage-menu watch enable\n\nUse appimage-menu help <command> or <command> --help for details.\nSettings: ~/.config/appimage-menu/config.toml (respects XDG_CONFIG_HOME)."
 )]
 struct Cli {
@@ -34,12 +35,13 @@ enum Action {
     /// runs retain preferences. Use watch enable for automatic updates.
     #[command(after_help = "Example:\n  appimage-menu init")]
     Init,
-    /// Capture KMenuEdit changes and refresh the application menu once
+    /// Save launcher edits and refresh the application menu once
     ///
     /// Scans regular type 2 .AppImage files in the configured directory, marks
     /// them executable for the owner, and updates launchers and icons. Removes
-    /// stale managed launchers while keeping preferences. Run after editing TOML
-    /// or KMenuEdit. If a copy is incomplete, retry after it finishes.
+    /// stale managed launchers while keeping preferences. Run after editing
+    /// config.toml or a managed .desktop entry. If a copy is incomplete, retry
+    /// after it finishes.
     #[command(after_help = "Example:\n  appimage-menu sync")]
     Sync,
     /// List managed launchers with their IDs, names and launch commands
